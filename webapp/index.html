@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>C37.118 Phasor Gateway</title>
+<style>
+  /* Single self-contained file: no fonts, frameworks, or CDNs -- so the whole
+     page can be served straight from the ESP32-S3 flash later, unchanged. */
+  :root {
+    --bg: #0b0f17;
+    --panel: #131a26;
+    --panel-2: #0e141f;
+    --grid: #243044;
+    --text: #e6edf6;
+    --text-dim: #8a97ab;
+    --accent: #38bdf8;
+    --good: #34d399;
+    --warn: #fbbf24;
+    --bad: #f87171;
+    --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+    font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif; }
+  body { display: flex; flex-direction: column; }
+
+  header { flex: none; display: flex; align-items: center; gap: 18px; padding: 14px 22px;
+    background: linear-gradient(180deg, #131a26, #0e141f); border-bottom: 1px solid var(--grid); }
+  header h1 { font-size: 15px; font-weight: 650; margin: 0; letter-spacing: .3px; }
+  header h1 small { color: var(--text-dim); font-weight: 400; }
+  .pills { display: flex; gap: 8px; margin-left: auto; flex-wrap: wrap; }
+  .pill { font: 600 11px/1 var(--mono); padding: 6px 10px; border-radius: 999px;
+    border: 1px solid var(--grid); color: var(--text-dim); display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--text-dim); flex: none; }
+  .pill.on  { color: var(--good); border-color: #1f5d49; } .pill.on .dot  { background: var(--good); box-shadow: 0 0 8px var(--good); }
+  .pill.off { color: var(--bad);  border-color: #5d2a2a; } .pill.off .dot { background: var(--bad); }
+  .pill.warn{ color: var(--warn); border-color: #5d4a1f; } .pill.warn .dot{ background: var(--warn); }
+
+  /* PMU selector tabs (shown only when the stream carries more than one PMU) */
+  .tabs { flex: none; display: none; gap: 8px; padding: 12px 22px 0; flex-wrap: wrap; }
+  .tab { font: 600 12px/1 var(--mono); padding: 9px 14px; border-radius: 8px 8px 0 0;
+    border: 1px solid var(--grid); border-bottom: none; background: var(--panel-2);
+    color: var(--text-dim); cursor: pointer; display: flex; align-items: center; gap: 8px; }
+  .tab:hover { color: var(--text); }
+  .tab.active { background: var(--panel); color: var(--text); border-color: #33415c; }
+
+  main { flex: 1; min-height: 0; display: grid;
+    grid-template-columns: minmax(380px, 1.05fr) 1fr; grid-template-rows: minmax(300px, 1fr) 210px;
+    gap: 16px; padding: 16px 22px; }
+  @media (max-width: 920px) { main { grid-template-columns: 1fr; grid-template-rows: none;
+    grid-auto-rows: minmax(280px, auto); overflow: auto; } }
+
+  .card { background: var(--panel); border: 1px solid var(--grid); border-radius: 12px;
+    padding: 16px; display: flex; flex-direction: column; min-height: 0; }
+  .card h2 { font-size: 12px; text-transform: uppercase; letter-spacing: 1px;
+    color: var(--text-dim); margin: 0 0 12px; display: flex; justify-content: space-between; }
+  .card h2 .sub { color: var(--text); font-weight: 500; text-transform: none; letter-spacing: 0; }
+  .diagram { grid-column: 1; grid-row: 1; }
+  .measure { grid-column: 2; grid-row: 1; }
+  .trends  { grid-column: 1 / 3; grid-row: 2; }
+
+  #diagramWrap { position: relative; flex: 1; min-height: 260px; }
+  canvas { display: block; }
+  #phasorCanvas { width: 100%; height: 100%; }
+  .scaleNote { position: absolute; left: 10px; bottom: 8px; font: 500 11px/1.5 var(--mono); color: var(--text-dim); }
+  .scaleNote b { color: var(--text); font-weight: 600; }
+
+  .metrics { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-bottom: 16px; }
+  .metric { background: var(--panel-2); border: 1px solid var(--grid); border-radius: 10px; padding: 12px 14px; }
+  .metric .label { font: 600 10px/1 var(--mono); text-transform: uppercase; letter-spacing: 1px; color: var(--text-dim); }
+  .metric .value { font: 650 26px/1.1 var(--mono); margin-top: 8px; }
+  .metric .value small { font-size: 13px; color: var(--text-dim); font-weight: 500; }
+
+  table { width: 100%; border-collapse: collapse; font: 500 13px/1 var(--mono); }
+  th { text-align: right; color: var(--text-dim); font-weight: 600; font-size: 11px;
+    text-transform: uppercase; letter-spacing: .5px; padding: 0 0 10px; border-bottom: 1px solid var(--grid); }
+  th:first-child { text-align: left; }
+  td { padding: 10px 0; text-align: right; border-bottom: 1px solid var(--panel-2); }
+  td:first-child { text-align: left; }
+  .chan { display: inline-flex; align-items: center; gap: 9px; }
+  .swatch { width: 11px; height: 11px; border-radius: 3px; flex: none; }
+  .tag { font-size: 10px; color: var(--text-dim); border: 1px solid var(--grid); border-radius: 4px; padding: 2px 5px; margin-left: 6px; }
+  .ts { font: 500 12px/1.6 var(--mono); color: var(--text-dim); margin-top: auto; padding-top: 14px; }
+  .ts b { color: var(--text); font-weight: 600; } .frac { color: var(--accent); }
+
+  .charts { flex: 1; min-height: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 700px) { .charts { grid-template-columns: 1fr; } }
+  .chartBox { position: relative; min-height: 150px; background: var(--panel-2);
+    border: 1px solid var(--grid); border-radius: 8px; }
+  .chartBox canvas { width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<header>
+  <h1>C37.118 Phasor Gateway <small id="stationMeta">— waiting for stream…</small></h1>
+  <div class="pills">
+    <span class="pill" id="pillLink"><span class="dot"></span> WebSocket</span>
+    <span class="pill" id="pillData"><span class="dot"></span> Data valid</span>
+    <span class="pill" id="pillSync"><span class="dot"></span> Time sync</span>
+  </div>
+</header>
+
+<div class="tabs" id="tabs"></div>
+
+<main>
+  <section class="card diagram">
+    <h2>Phasor diagram <span class="sub" id="diagramStation"></span></h2>
+    <div id="diagramWrap">
+      <canvas id="phasorCanvas"></canvas>
+      <div class="scaleNote" id="scaleNote"></div>
+    </div>
+  </section>
+
+  <section class="card measure">
+    <h2>Measurements</h2>
+    <div class="metrics">
+      <div class="metric"><div class="label">Frequency</div><div class="value" id="freqValue">— <small>Hz</small></div></div>
+      <div class="metric"><div class="label">ROCOF</div><div class="value" id="rocofValue">— <small>Hz/s</small></div></div>
+    </div>
+    <table>
+      <thead><tr><th>Channel</th><th>Magnitude</th><th>Angle</th></tr></thead>
+      <tbody id="phasorRows"><tr><td colspan="3" style="color:var(--text-dim);text-align:center;padding:24px">No data yet</td></tr></tbody>
+    </table>
+    <div class="ts" id="timestamp"></div>
+  </section>
+
+  <section class="card trends">
+    <h2>Trends <span class="sub">last 12 s</span></h2>
+    <div class="charts">
+      <div class="chartBox"><canvas id="freqCanvas"></canvas></div>
+      <div class="chartBox"><canvas id="voltCanvas"></canvas></div>
+    </div>
+  </section>
+</main>
+
+<script>
+"use strict";
+
+// ---- WebSocket data plane ------------------------------------------------
+// One file, two deployments:
+//   * Desktop  -- page served on :8088, gateway WebSocket is a separate
+//                 process on :8765 (root path).
+//   * ESP32    -- firmware serves the page on :80 and the WebSocket at /ws on
+//                 the same origin.
+// location.port is "" for the default port 80, which distinguishes the two.
+const WS_URL = (location.port && location.port !== "80")
+  ? `ws://${location.hostname || "localhost"}:8765`
+  : `ws://${location.host}/ws`;
+const WINDOW_S = 12;  // trend chart time window
+
+const V_COLORS = ["#ff5c5c", "#4ade80", "#60a5fa", "#f472b6", "#facc15"];
+const I_COLORS = ["#fbbf24", "#a78bfa", "#22d3ee", "#fb923c", "#a3e635"];
+
+let config = null;                 // last "config" message
+let activePmu = null;              // selected station name
+let colorMap = new Map();          // phasor name -> css colour (names shared by all PMUs)
+const latestByName = new Map();    // station name -> latest pmu data object
+const histByName = new Map();      // station name -> [{t, freq, v:[va,vb,vc]}]
+let lastMeta = null;               // {t, t_iso, soc, frac}
+
+const colorFor = (type, i) => (type === "I" ? I_COLORS : V_COLORS)[i % 5];
+
+// Channel names arrive from the PMU's config frame; escape before innerHTML.
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, c =>
+    ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+}
+
+function applyConfig(msg) {
+  config = msg;
+  colorMap = new Map();
+  let vi = 0, ii = 0;
+  for (const ph of msg.pmus[0].phasors) {
+    colorMap.set(ph.name, colorFor(ph.type, ph.type === "I" ? ii++ : vi++));
+  }
+  buildTabs(msg.pmus);
+  if (!activePmu || !msg.pmus.some(p => p.name === activePmu)) activePmu = msg.pmus[0].name;
+  highlightTabs();
+  document.getElementById("stationMeta").textContent =
+    `— ${msg.pmus.length} PMU${msg.pmus.length > 1 ? "s" : ""}  ·  ${msg.reporting_hz} fps  ·  ${msg.pmus[0].fnom} Hz nominal`;
+  requestAnimationFrame(fitAll);  // tab row may have changed the layout height
+}
+
+// ---- PMU selector tabs ---------------------------------------------------
+function buildTabs(pmus) {
+  const wrap = document.getElementById("tabs");
+  wrap.innerHTML = "";
+  wrap.style.display = pmus.length > 1 ? "flex" : "none";
+  for (const p of pmus) {
+    const btn = document.createElement("button");
+    btn.className = "tab";
+    btn.dataset.name = p.name;
+    btn.innerHTML = `<span class="dot"></span>${esc(p.name)}`;
+    btn.onclick = () => { activePmu = p.name; highlightTabs(); refreshActive(); };
+    wrap.appendChild(btn);
+  }
+}
+function highlightTabs() {
+  for (const b of document.querySelectorAll(".tab"))
+    b.classList.toggle("active", b.dataset.name === activePmu);
+}
+function setTabStatus(name, online, sync) {
+  const btn = document.querySelector(`.tab[data-name="${CSS.escape(name)}"]`);
+  if (!btn) return;
+  btn.querySelector(".dot").style.background =
+    !online ? "var(--bad)" : !sync ? "var(--warn)" : "var(--good)";
+}
+
+// ---- Status pills + readouts (always reflect the ACTIVE PMU) --------------
+function setPill(id, state, text) {
+  const el = document.getElementById(id);
+  el.className = "pill " + state;
+  el.lastChild.textContent = " " + text;
+}
+function fmtMag(mag, type) {
+  if (type === "V" && Math.abs(mag) >= 1000) return (mag / 1000).toFixed(2) + " kV";
+  if (type === "V") return mag.toFixed(1) + " V";
+  if (Math.abs(mag) >= 1000) return (mag / 1000).toFixed(2) + " kA";
+  return mag.toFixed(1) + " A";
+}
+
+function refreshActive() {
+  const pmu = latestByName.get(activePmu);
+  document.getElementById("diagramStation").textContent = activePmu || "";
+  if (pmu) updateReadouts(pmu, lastMeta);
+}
+
+function updateReadouts(pmu, meta) {
+  const fnom = pmuFnom(pmu.name);
+  const dev = pmu.freq_hz - fnom;
+  const freqEl = document.getElementById("freqValue");
+  freqEl.innerHTML = pmu.freq_hz.toFixed(3) + ' <small>Hz</small>';
+  freqEl.style.color = Math.abs(dev) < 0.05 ? "var(--good)"
+                     : Math.abs(dev) < 0.2 ? "var(--warn)" : "var(--bad)";
+  document.getElementById("rocofValue").innerHTML =
+    (pmu.rocof >= 0 ? "+" : "") + pmu.rocof.toFixed(3) + ' <small>Hz/s</small>';
+
+  document.getElementById("phasorRows").innerHTML = pmu.phasors.map(ph => {
+    const c = colorMap.get(ph.name) || "#888";
+    return `<tr>
+      <td><span class="chan"><span class="swatch" style="background:${c}"></span>${esc(ph.name)}
+          <span class="tag">${esc(ph.type)}</span></span></td>
+      <td>${fmtMag(ph.mag, ph.type)}</td>
+      <td>${ph.angle_deg.toFixed(1)}°</td></tr>`;
+  }).join("");
+
+  setPill("pillData", pmu.online ? "on" : "bad", pmu.online ? "Data valid" : "Data error");
+  setPill("pillSync", pmu.sync ? "on" : "warn", pmu.sync ? "Time sync" : "Sync lost");
+
+  if (meta) {
+    const fracStr = meta.frac.toFixed(6).slice(1);  // ".123456"
+    document.getElementById("timestamp").innerHTML =
+      `SOC <b>${meta.soc}</b><span class="frac">${fracStr}</span> s<br>UTC <b>${meta.t_iso}</b>`;
+  }
+}
+
+function pmuFnom(name) {
+  if (!config) return 50;
+  const p = config.pmus.find(p => p.name === name);
+  return p ? p.fnom : 50;
+}
+
+// ---- Canvas plumbing (HiDPI for all three canvases) ----------------------
+const phasorCanvas = document.getElementById("phasorCanvas");
+const freqCanvas = document.getElementById("freqCanvas");
+const voltCanvas = document.getElementById("voltCanvas");
+
+function fitCanvas(c) {
+  const dpr = window.devicePixelRatio || 1;
+  const r = c.getBoundingClientRect();
+  c.width = Math.max(1, Math.round(r.width * dpr));
+  c.height = Math.max(1, Math.round(r.height * dpr));
+  const ctx = c.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  c._ctx = ctx; c._w = r.width; c._h = r.height;
+}
+function fitAll() { [phasorCanvas, freqCanvas, voltCanvas].forEach(fitCanvas); }
+window.addEventListener("resize", fitAll);
+
+// ---- Phasor diagram ------------------------------------------------------
+// Polar projection: 0° East, angle increases counter-clockwise (the
+// mathematical convention, matching how phasors are drawn on paper).
+function project(cx, cy, r, deg) {
+  const a = deg * Math.PI / 180;
+  return [cx + r * Math.cos(a), cy - r * Math.sin(a)];
+}
+
+function drawGrid(ctx, cx, cy, R) {
+  ctx.lineWidth = 1;
+  for (let k = 1; k <= 4; k++) {
+    ctx.beginPath();
+    ctx.arc(cx, cy, (R * k) / 4, 0, 2 * Math.PI);
+    ctx.strokeStyle = k === 4 ? "#33415c" : "#1b2433";
+    ctx.stroke();
+  }
+  ctx.font = "11px ui-monospace, monospace";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  for (let deg = 0; deg < 360; deg += 30) {
+    const [x, y] = project(cx, cy, R, deg);
+    ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(x, y);
+    ctx.strokeStyle = "#172033"; ctx.stroke();
+    const [lx, ly] = project(cx, cy, R + 16, deg);
+    ctx.fillStyle = "#6b7a92"; ctx.fillText(deg + "°", lx, ly);
+  }
+}
+
+function drawArrow(ctx, cx, cy, r, deg, color, label) {
+  const [tx, ty] = project(cx, cy, r, deg);
+  ctx.strokeStyle = color; ctx.fillStyle = color;
+  ctx.lineWidth = 2.5; ctx.lineCap = "round";
+  ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(tx, ty); ctx.stroke();
+  const a = deg * Math.PI / 180, head = 11;
+  ctx.beginPath(); ctx.moveTo(tx, ty);
+  ctx.lineTo(tx - head * Math.cos(a - 0.4), ty + head * Math.sin(a - 0.4));
+  ctx.lineTo(tx - head * Math.cos(a + 0.4), ty + head * Math.sin(a + 0.4));
+  ctx.closePath(); ctx.fill();
+  const [lx, ly] = project(cx, cy, r + 14, deg);
+  ctx.font = "600 12px ui-monospace, monospace"; ctx.fillText(label, lx, ly);
+}
+
+function drawDiagram() {
+  const ctx = phasorCanvas._ctx; if (!ctx) return;
+  const W = phasorCanvas._w, H = phasorCanvas._h;
+  ctx.clearRect(0, 0, W, H);
+  const cx = W / 2, cy = H / 2, R = Math.max(40, Math.min(W, H) / 2 - 34);
+  drawGrid(ctx, cx, cy, R);
+  ctx.beginPath(); ctx.arc(cx, cy, 3, 0, 2 * Math.PI); ctx.fillStyle = "#33415c"; ctx.fill();
+
+  const pmu = latestByName.get(activePmu);
+  if (!pmu) return;
+  let maxV = 0, maxI = 0;
+  for (const ph of pmu.phasors)
+    if (ph.type === "I") maxI = Math.max(maxI, ph.mag); else maxV = Math.max(maxV, ph.mag);
+  const fillR = R * 0.92;
+  for (const ph of pmu.phasors) {
+    const groupMax = ph.type === "I" ? maxI : maxV;
+    const r = groupMax > 0 ? (ph.mag / groupMax) * fillR : 0;
+    drawArrow(ctx, cx, cy, r, ph.angle_deg, colorMap.get(ph.name) || "#888", ph.name);
+  }
+  document.getElementById("scaleNote").innerHTML =
+    (maxV ? `V full-scale <b>${fmtMag(maxV, "V")}</b>` : "") +
+    (maxV && maxI ? "&nbsp;·&nbsp;" : "") +
+    (maxI ? `I full-scale <b>${fmtMag(maxI, "I")}</b>` : "");
+}
+
+// ---- Trend strip charts --------------------------------------------------
+function stripChart(c, series, opts) {
+  const ctx = c._ctx; if (!ctx) return;
+  const W = c._w, H = c._h;
+  ctx.clearRect(0, 0, W, H);
+  const padL = 46, padR = 12, padT = 22, padB = 18;
+  const pw = W - padL - padR, ph = H - padT - padB;
+  if (pw <= 0 || ph <= 0) return;
+
+  const tNow = lastMeta ? lastMeta.t : 0, t0 = tNow - WINDOW_S;
+  let { ymin, ymax } = opts;
+  if (ymin == null || ymax == null) {
+    let lo = Infinity, hi = -Infinity;
+    for (const s of series) for (const p of s.pts) { if (p.val < lo) lo = p.val; if (p.val > hi) hi = p.val; }
+    if (!isFinite(lo)) { lo = 0; hi = 1; }
+    const pad = (hi - lo) * 0.25 || 0.5; ymin = lo - pad; ymax = hi + pad;
+  }
+  const X = t => padL + ((t - t0) / WINDOW_S) * pw;
+  const Y = v => padT + (1 - (v - ymin) / (ymax - ymin)) * ph;
+
+  ctx.font = "10px ui-monospace, monospace"; ctx.textAlign = "right"; ctx.textBaseline = "middle";
+  for (let g = 0; g <= 3; g++) {
+    const v = ymin + (ymax - ymin) * g / 3, y = Y(v);
+    ctx.strokeStyle = "#1b2433"; ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pw, y); ctx.stroke();
+    ctx.fillStyle = "#6b7a92"; ctx.fillText(opts.fmt(v), padL - 6, y);
+  }
+  if (opts.refY != null && opts.refY >= ymin && opts.refY <= ymax) {
+    const y = Y(opts.refY);
+    ctx.strokeStyle = "#3b4a63"; ctx.setLineDash([4, 4]);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(padL + pw, y); ctx.stroke(); ctx.setLineDash([]);
+  }
+  ctx.lineWidth = 1.8; ctx.lineJoin = "round";
+  for (const s of series) {
+    if (s.pts.length < 2) continue;
+    ctx.strokeStyle = s.color; ctx.beginPath();
+    s.pts.forEach((p, i) => { const x = X(p.t), y = Y(p.val); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+    ctx.stroke();
+  }
+  ctx.fillStyle = "#8a97ab"; ctx.textAlign = "left"; ctx.textBaseline = "top";
+  ctx.font = "600 11px ui-monospace, monospace"; ctx.fillText(opts.title, padL + 2, 6);
+}
+
+function drawTrends() {
+  const hist = histByName.get(activePmu) || [];
+  const fnom = pmuFnom(activePmu);
+  stripChart(freqCanvas,
+    [{ color: "#38bdf8", pts: hist.map(p => ({ t: p.t, val: p.freq })) }],
+    { title: "Frequency (Hz)", ymin: fnom - 0.25, ymax: fnom + 0.25, refY: fnom, fmt: v => v.toFixed(2) });
+
+  const vColors = [...colorMap.values()].slice(0, 3);
+  const vSeries = [0, 1, 2].map(k => ({
+    color: vColors[k] || "#888",
+    pts: hist.map(p => ({ t: p.t, val: (p.v[k] || 0) / 1000 })),
+  }));
+  stripChart(voltCanvas, vSeries,
+    { title: "Voltage magnitude (kV)", ymin: null, ymax: null, fmt: v => v.toFixed(1) });
+}
+
+// ---- Incoming data -------------------------------------------------------
+function onData(msg) {
+  lastMeta = { t: msg.t, t_iso: msg.t_iso, soc: msg.soc, frac: msg.frac };
+  for (const pmu of msg.pmus) {
+    latestByName.set(pmu.name, pmu);
+    const hist = histByName.get(pmu.name) || [];
+    const v = pmu.phasors.filter(p => p.type === "V").map(p => p.mag);
+    hist.push({ t: msg.t, freq: pmu.freq_hz, v });
+    const cutoff = msg.t - WINDOW_S;
+    while (hist.length && hist[0].t < cutoff) hist.shift();
+    histByName.set(pmu.name, hist);
+    setTabStatus(pmu.name, pmu.online, pmu.sync);
+  }
+  const active = latestByName.get(activePmu);
+  if (active) updateReadouts(active, lastMeta);
+}
+
+function render() {
+  requestAnimationFrame(render);
+  drawDiagram();
+  drawTrends();
+}
+
+// ---- Connection lifecycle ------------------------------------------------
+function connect() {
+  setPill("pillLink", "warn", "Connecting…");
+  const sock = new WebSocket(WS_URL);
+  sock.onopen = () => setPill("pillLink", "on", "WebSocket");
+  sock.onmessage = (ev) => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === "config") applyConfig(msg);
+    else if (msg.type === "data") onData(msg);
+  };
+  sock.onclose = () => {
+    setPill("pillLink", "off", "Disconnected");
+    setPill("pillData", "off", "No data");
+    setPill("pillSync", "off", "No sync");
+    setTimeout(connect, 2000);  // auto-reconnect
+  };
+  sock.onerror = () => sock.close();
+}
+
+fitAll();
+render();
+connect();
+</script>
+</body>
+</html>

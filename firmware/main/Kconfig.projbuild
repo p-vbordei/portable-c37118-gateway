@@ -1,0 +1,22 @@
+menu "C37.118 Gateway"
+
+    config C37118_PMU_HOST
+        string "PMU host or IP address"
+        default "192.168.1.50"
+        help
+            Address of the PMU (or the RS485/Ethernet adapter in front of it)
+            that this gateway connects to as a TCP client.
+
+    config C37118_PMU_PORT
+        int "PMU TCP port"
+        default 4712
+        help
+            TCP port the PMU listens on. 4712 is a common C37.118 default.
+
+    config C37118_PMU_IDCODE
+        int "Target PMU IDCODE"
+        default 7734
+        help
+            IDCODE placed in the command frames sent to the PMU.
+
+endmenu

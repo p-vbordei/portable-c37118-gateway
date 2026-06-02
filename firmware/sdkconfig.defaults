@@ -1,0 +1,8 @@
+# WebSocket support in the HTTP server (needed by web_server.c).
+CONFIG_HTTPD_WS_SUPPORT=y
+
+# Give the HTTP server a little more headroom for the JSON payloads.
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+
+# Allow quick socket reuse on restart.
+CONFIG_LWIP_SO_REUSE=y
